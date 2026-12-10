@@ -1,23 +1,27 @@
-# Boodschappen – Android-app
+# Boodschappen
 
-Deze app opent je Boodschappen-app (lijst, weekmenu en recepten) schermvullend op je gsm.
-Alles synchroniseert met je pc en tablet, omdat het dezelfde app en hetzelfde claude.ai-account is.
+Boodschappenlijst, weekmenu en recepten, gesynchroniseerd tussen al je toestellen.
+Geen account nodig: toestellen koppel je met een **gezinscode** of deellink.
 
-## APK downloaden
+- **Website / app:** https://snipercool.github.io/boodschappen-app/ (map `docs/`, via GitHub Pages).
+  In Chrome of Edge kun je hem ook installeren als app (Android en Windows).
+- **Opslag:** Google Firebase (Firestore). De instellingen staan in `docs/firebase-config.js`.
+- **Android-app:** de map `app/`. GitHub bouwt de APK vanzelf; hij staat onder
+  **Releases → Boodschappen-app → Boodschappen.apk**. Wijzigingen in `docs/` hebben geen nieuwe APK nodig.
 
-GitHub bouwt de APK vanzelf na elke wijziging (zie het tabblad **Actions**).
-Daarna staat hij onder **Releases → Boodschappen-app → Boodschappen.apk**.
+## Firestore-regels
 
-## Installeren op je gsm
+```
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    match /gezinnen/{code}/data/{doc} {
+      allow get, create, update: if code.size() >= 24 && code.size() <= 64
+        && doc in ['lijst', 'recepten', 'week'];
+      allow list, delete: if false;
+    }
+  }
+}
+```
 
-1. Open de Releases-pagina op je gsm en tik op `Boodschappen.apk`.
-2. Sta toe dat Chrome apps installeert ("onbekende bronnen") als je gsm daarom vraagt.
-3. Open de app. Meld je de eerste keer aan bij claude.ai met hetzelfde account als op je pc.
-
-De app gebruikt Chrome. Zorg dus dat Chrome op je gsm staat.
-
-## Broncode van de app
-
-`web/index.html` is een kopie van de Boodschappen-app zelf (lijst, weekmenu, recepten), als back-up.
-De app draait op claude.ai; wijzigingen daar zie je meteen op al je apparaten, ook in de Android-app.
-Aanpassingen in `web/` starten geen nieuwe APK-build.
+Wie de gezinscode kent, kan de lijst lezen en aanpassen: deel hem alleen met wie je vertrouwt.

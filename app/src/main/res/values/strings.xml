@@ -2,5 +2,5 @@
 <resources>
     <string name="app_name">Boodschappen</string>
     <!-- Het adres van je app. Verander je ooit van app, pas dan alleen deze regel aan. -->
-    <string name="app_url" translatable="false">https://claude.ai/artifact/838XWgDV8jrRuPUEok7Cwk</string>
+    <string name="app_url" translatable="false">https://snipercool.github.io/boodschappen-app/</string>
 </resources>

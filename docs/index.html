@@ -3,7 +3,12 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Boodschappen en recepten</title>
+<title>Boodschappen</title>
+<meta name="theme-color" content="#1f5d3a">
+<meta name="description" content="Boodschappenlijst, weekmenu en recepten, gesynchroniseerd tussen al je toestellen.">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icon-192.png">
+<link rel="apple-touch-icon" href="icon-192.png">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;600;800&display=swap" rel="stylesheet">
 <style>
@@ -29,7 +34,9 @@ button{cursor:pointer}
 header{position:sticky;top:0;z-index:5;background:var(--board);color:#fff;padding:14px max(4vw,14px) 0;box-shadow:0 2px 0 var(--board2)}
 .top{max-width:720px;margin:0 auto;display:flex;align-items:center;justify-content:space-between;gap:10px}
 h1{margin:0;font-size:26px;line-height:1.1;font-weight:800}
-.sync{font-size:13px;opacity:.85;display:flex;align-items:center;gap:6px;text-align:right}
+.sync{font-size:13px;display:flex;align-items:center;gap:7px;text-align:right;border:1px solid rgba(255,255,255,.3);background:transparent;color:#fff;border-radius:99px;min-height:38px;padding:0 12px;flex:none}
+.cog{width:18px;height:18px}
+.code{font:700 20px/1.4 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.04em;background:var(--chip);border-radius:12px;padding:12px 14px;margin:6px 0 10px;overflow-wrap:anywhere}
 .dot{width:9px;height:9px;border-radius:50%;background:#9db0a3;flex:none}
 .dot.ok{background:#7ee08f}.dot.local{background:var(--lem)}
 .tabs{max-width:720px;margin:12px auto 0;display:flex;gap:6px}
@@ -52,8 +59,8 @@ kbd{font:700 13px/1 Figtree,system-ui,sans-serif;border:1px solid var(--line);bo
   <div class="top">
     <h1 id="title">Boodschappen</h1>
     <button class="kbb" id="kbb" type="button">Sneltoetsen <kbd>?</kbd></button>
-    <button class="inst hide" id="inst" type="button">Installeer als app</button>
-    <div class="sync"><span class="dot" id="dot"></span><span class="long" id="syncTxt">Verbinden…</span><span class="short" id="syncShort">…</span></div>
+    <button class="inst hide" id="inst" type="button">Installeer app</button>
+    <button class="sync" id="syncBtn" type="button" aria-label="Gezin en sync"><span class="dot" id="dot"></span><span class="long" id="syncTxt">Verbinden…</span><span class="short" id="syncShort">…</span><svg class="cog" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><circle cx="9" cy="8" r="3.2"/><path d="M3.5 19c.8-3.2 3-5 5.5-5s4.7 1.8 5.5 5"/><circle cx="17" cy="9" r="2.4"/><path d="M16 14.2c2.4-.2 4 1.3 4.6 4"/></svg></button>
   </div>
   <div class="tabs" role="tablist">
     <button class="tab" role="tab" id="tabL" aria-selected="true">Lijst <span class="badge" id="cnt">0</span></button>
@@ -183,6 +190,9 @@ ul{list-style:none;margin:0;padding:0}
 <div id="ov" class="ov hide"><div class="sheet" id="sheet" role="dialog" aria-modal="true"></div></div>
 <div id="toast" class="toast hide"><span id="toastT"></span><button id="undo">Ongedaan maken</button></div>
 
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
+<script src="firebase-config.js"></script>
 <script>
 {
 const $ = id => document.getElementById(id);
@@ -232,7 +242,7 @@ async function flush(which) {
   busy[which] = false;
   if (pend[which]) flush(which);
 }
-function setSync(kind, txt) { $('dot').className = 'dot ' + kind; $('syncTxt').textContent = txt; $('syncShort').textContent = kind === 'ok' ? 'Sync aan' : 'Lokaal'; $('dot').parentNode.title = txt; }
+function setSync(kind, txt) { $('dot').className = 'dot ' + kind; $('syncTxt').textContent = txt; $('syncShort').textContent = kind === 'ok' ? 'Sync aan' : kind === 'local' ? 'Offline' : '…'; $('syncBtn').title = txt; const g = document.getElementById('gzState'); if (g) g.textContent = txt; }
 
 /* ---------- boodschappenlijst ---------- */
 function addItem(n, q, src) {
@@ -323,7 +333,7 @@ $('cards').addEventListener('click', e => {
   if (b.dataset.a === 'go') toList(r); else openRecipe(r);
 });
 
-function closeOv() { $('ov').classList.add('hide'); }
+function closeOv() { $('ov').classList.add('hide'); setTimeout(() => tryImport(), 250); }
 $('ov').addEventListener('click', e => { if (e.target === $('ov')) closeOv(); });
 document.addEventListener('keydown', e => { if (e.key === 'Escape') closeOv(); });
 
@@ -483,40 +493,6 @@ document.addEventListener('keydown', e => {
   else if (k === '1') show('L'); else if (k === '2') show('W'); else if (k === '3') show('R');
 });
 
-/* ---------- als Windows/Mac-app (via de Claude-desktopapp) ---------- */
-function drawIcon() {
-  const c = document.createElement('canvas'); c.width = c.height = 256; const x = c.getContext('2d');
-  x.fillStyle = '#1f5d3a'; x.beginPath();
-  if (x.roundRect) x.roundRect(0, 0, 256, 256, 56); else x.rect(0, 0, 256, 256);
-  x.fill();
-  x.fillStyle = '#ffd84d'; x.beginPath(); x.arc(186, 70, 26, 0, Math.PI * 2); x.fill();
-  x.save(); x.translate(28, 40); x.scale(8.4, 8.4);
-  x.strokeStyle = '#fff'; x.lineWidth = 2.2; x.lineCap = 'round'; x.lineJoin = 'round';
-  x.stroke(new Path2D('M2 3h3l2.6 12.2a1.5 1.5 0 0 0 1.5 1.2h8.6a1.5 1.5 0 0 0 1.5-1.1L21 8H6'));
-  x.fillStyle = '#fff'; x.beginPath(); x.arc(9, 20, 1.6, 0, Math.PI * 2); x.arc(18, 20, 1.6, 0, Math.PI * 2); x.fill();
-  x.restore();
-  return c.toDataURL('image/png');
-}
-(async () => {
-  try {
-    if (!window.claude || !window.claude.use) return;
-    const dt = await window.claude.use('desktop');
-    if (!dt) return;
-    if (dt.app && dt.app.dock) { dt.app.dock.setIcon(drawIcon()).catch(() => {}); return; } // we draaien al als app
-    if (!dt.install) return;
-    const b = $('inst');
-    const offer = st => {
-      if (st === 'opened' || st === 'cancelled') return;
-      const canOpen = st === 'installed' && dt.install.open;
-      if (st === 'available' || canOpen) {
-        b.textContent = canOpen ? 'Open de app' : 'Installeer als app'; b.classList.remove('hide');
-        b.onclick = () => (canOpen ? dt.install.open() : dt.install.request()).then(offer, () => {});
-      } else b.classList.add('hide');
-    };
-    offer(await dt.install.state());
-  } catch (e) {}
-})();
-
 /* ---------- tabs ---------- */
 function show(tab) {
   ['L', 'W', 'R'].forEach(k => { $('v' + k).classList.toggle('hide', k !== tab); $('tab' + k).setAttribute('aria-selected', k === tab); });
@@ -531,41 +507,205 @@ try { const t = localStorage.getItem('bsch-tab'); if (t === 'R' || t === 'W') sh
 
 renderList(); renderCards();
 
-/* ---------- verbinden met de database ---------- */
-(async () => {
-  const local = () => setSync('local', 'Alleen op dit apparaat');
-  try {
-    if (!window.claude || !window.claude.use) return local();
-    const user = await window.claude.use('user');
-    db = await window.claude.use('db');
-    const id = user ? await user.id() : null;
-    if (!db || !id) { db = null; return local(); }
-    const base = db.collection('data/users/' + id);
-    refs.lijst = base.doc('lijst'); refs.recepten = base.doc('recepten'); refs.week = base.doc('week');
-    let first = { lijst: true, recepten: true, week: true };
-    const hasLocal = w => w === 'lijst' ? S.items.length : w === 'recepten' ? S.recipes.length : S.week.some(d => d.r || d.t);
-    const slow = setTimeout(() => setSync('local', 'Geen verbinding, wijzigingen blijven bewaard'), 10000);
-    const onSnap = (which, field) => snap => {
-      if (!snap.metadata.fromCache) { clearTimeout(slow); setSync('ok', 'Gesynchroniseerd'); }
-      if (busy[which] || pend[which]) return;
-      if (!snap.exists) {
-        // Eerste keer: wat al lokaal staat meteen naar de database sturen
-        if (first[which] && !snap.metadata.fromCache && hasLocal(which)) save(which);
-        first[which] = false; return;
-      }
-      first[which] = false;
-      const d = snap.data() || {}; const v = Array.isArray(d[field]) ? JSON.parse(JSON.stringify(d[field])) : [];
-      if (which === 'lijst') { S.items = v; renderList(); }
-      else if (which === 'recepten') { S.recipes = v; renderCards(); }
-      else { S.week = v.length === 7 ? v : blankWeek(); renderWeek(); }
-      cache();
-    };
-    const err = e => { clearTimeout(slow); setSync('local', 'Sync gestopt, herlaad de pagina'); };
-    refs.lijst.onSnapshot(onSnap('lijst', 'items'), err);
-    refs.recepten.onSnapshot(onSnap('recepten', 'list'), err);
-    refs.week.onSnapshot(onSnap('week', 'days'), err);
-  } catch (e) { db = null; local(); }
+/* ---------- installeren als app (Android/Windows via Chrome of Edge) ---------- */
+const inApp = /BoodschappenApp/.test(navigator.userAgent) || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
+let installEv = null;
+window.addEventListener('beforeinstallprompt', e => {
+  e.preventDefault(); installEv = e;
+  if (!inApp) { $('inst').classList.remove('hide'); }
+});
+$('inst').addEventListener('click', () => {
+  if (!installEv) return;
+  installEv.prompt();
+  installEv.userChoice.then(() => { installEv = null; $('inst').classList.add('hide'); }, () => {});
+});
+if ('serviceWorker' in navigator && location.protocol === 'https:') {
+  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
+}
+
+/* ---------- kopiëren (werkt ook in de Android-app) ---------- */
+function copyText(t) {
+  const fallback = () => {
+    const ta = document.createElement('textarea'); ta.value = t; ta.setAttribute('readonly', '');
+    ta.style.position = 'fixed'; ta.style.opacity = '0'; document.body.appendChild(ta); ta.select();
+    let ok = false; try { ok = document.execCommand('copy'); } catch (e) {}
+    document.body.removeChild(ta); return ok;
+  };
+  if (navigator.clipboard && navigator.clipboard.writeText) {
+    return navigator.clipboard.writeText(t).then(() => true, () => fallback());
+  }
+  return Promise.resolve(fallback());
+}
+
+/* ---------- gezinscode ---------- */
+const ALPHA = 'abcdefghjkmnpqrstuvwxyz23456789';
+const SITE = location.origin + location.pathname;
+function newCode() {
+  const a = new Uint8Array(24); (window.crypto || window.msCrypto).getRandomValues(a);
+  let s = ''; for (let i = 0; i < 24; i++) s += ALPHA[a[i] % ALPHA.length]; return s;
+}
+const cleanCode = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const validCode = c => c.length >= 24 && c.length <= 64;
+const pretty = c => c.match(/.{1,4}/g).join('-');
+const shareLink = c => SITE + '#code=' + c;
+let code = ''; try { code = cleanCode(localStorage.getItem('bsch-code')); } catch (e) {}
+if (!validCode(code)) code = '';
+
+// Link-info: #code=... (deellink) en #import=... (gegevens uit de oude app)
+let pendingJoin = '', pendingImport = null;
+(function readHash() {
+  const h = location.hash.slice(1); if (!h) return;
+  h.split('&').forEach(part => {
+    const i = part.indexOf('='); if (i < 0) return;
+    const k = part.slice(0, i), v = part.slice(i + 1);
+    if (k === 'code' && validCode(cleanCode(v))) pendingJoin = cleanCode(v);
+    if (k === 'import') {
+      try {
+        const b = v.replace(/-/g, '+').replace(/_/g, '/');
+        const json = decodeURIComponent(escape(atob(b + '==='.slice((b.length + 3) % 4))));
+        const d = JSON.parse(json); if (d && typeof d === 'object') pendingImport = d;
+      } catch (e) {}
+    }
+  });
+  try { history.replaceState(null, '', SITE); } catch (e) { location.hash = ''; }
 })();
+
+/* ---------- sync met Firebase ---------- */
+let unsubs = [], loaded = {}, slowT = null;
+const hasLocal = w => w === 'lijst' ? S.items.length : w === 'recepten' ? S.recipes.length : S.week.some(d => d.r || d.t);
+function initFirebase() {
+  if (db) return db;
+  try {
+    if (!window.firebase || !window.FIREBASE_CONFIG) return null;
+    firebase.initializeApp(window.FIREBASE_CONFIG);
+    const fs = firebase.firestore();
+    try { fs.enablePersistence({ synchronizeTabs: true }).catch(() => {}); } catch (e) {}
+    db = fs; return db;
+  } catch (e) { return null; }
+}
+function connect() {
+  unsubs.forEach(u => { try { u(); } catch (e) {} }); unsubs = []; loaded = {}; syncReady = false;
+  ['lijst', 'recepten', 'week'].forEach(w => { delete refs[w]; pend[w] = null; });
+  clearTimeout(slowT);
+  if (!code) { setSync('local', 'Nog niet gekoppeld'); afterLoad(); return; }
+  if (!initFirebase()) { setSync('local', 'Sync niet beschikbaar, alles blijft op dit toestel'); afterLoad(); return; }
+  setSync('', 'Verbinden…');
+  const base = db.collection('gezinnen').doc(code).collection('data');
+  ['lijst', 'recepten', 'week'].forEach(w => { refs[w] = base.doc(w); });
+  const first = { lijst: true, recepten: true, week: true };
+  slowT = setTimeout(() => { setSync('local', 'Geen verbinding, wijzigingen worden later gesynchroniseerd'); afterLoad(); }, 10000);
+  const onSnap = (which, field) => snap => {
+    if (!snap.metadata.fromCache) {
+      loaded[which] = true;
+      if (loaded.lijst && loaded.recepten && loaded.week) { clearTimeout(slowT); setSync('ok', 'Gesynchroniseerd'); }
+    }
+    if (busy[which] || pend[which]) return;
+    if (!snap.exists) {
+      // Nieuwe gezinslijst: wat al op dit toestel staat meteen online zetten
+      if (first[which] && !snap.metadata.fromCache && hasLocal(which)) save(which);
+      if (!snap.metadata.fromCache) first[which] = false;
+      if (loaded.lijst && loaded.recepten && loaded.week) afterLoad();
+      return;
+    }
+    first[which] = false;
+    const d = snap.data() || {}; const v = Array.isArray(d[field]) ? JSON.parse(JSON.stringify(d[field])) : [];
+    if (which === 'lijst') { S.items = v; renderList(); }
+    else if (which === 'recepten') { S.recipes = v; renderCards(); }
+    else { S.week = v.length === 7 ? v : blankWeek(); renderWeek(); }
+    cache();
+    if (loaded.lijst && loaded.recepten && loaded.week) afterLoad();
+  };
+  const err = () => { clearTimeout(slowT); setSync('local', 'Sync gestopt. Herlaad de app of controleer je code.'); afterLoad(); };
+  unsubs.push(refs.lijst.onSnapshot({ includeMetadataChanges: true }, onSnap('lijst', 'items'), err));
+  unsubs.push(refs.recepten.onSnapshot({ includeMetadataChanges: true }, onSnap('recepten', 'list'), err));
+  unsubs.push(refs.week.onSnapshot({ includeMetadataChanges: true }, onSnap('week', 'days'), err));
+}
+function setCode(c) {
+  code = c; try { localStorage.setItem('bsch-code', c); } catch (e) {}
+  connect();
+}
+
+/* ---------- gegevens uit de oude app overnemen ---------- */
+let importAsked = false, syncReady = false;
+function afterLoad() { syncReady = true; tryImport(); }
+function tryImport() {
+  if (!syncReady || importAsked || !pendingImport || !$('ov').classList.contains('hide')) return;
+  importAsked = true;
+  const d = pendingImport;
+  const rs = Array.isArray(d.recipes) ? d.recipes.filter(r => r && r.n) : [];
+  const its = Array.isArray(d.items) ? d.items.filter(i => i && i.n && !i.done) : [];
+  const wk = Array.isArray(d.week) && d.week.length === 7 ? d.week : null;
+  const wkN = wk ? wk.filter(x => x && (x.r || x.t)).length : 0;
+  if (!rs.length && !its.length && !wkN) { pendingImport = null; return; }
+  $('sheet').innerHTML = '<h2>Gegevens meenemen</h2><p>Uit je oude app: <b>' + rs.length + ' recept' + (rs.length === 1 ? '' : 'en') + '</b>, <b>' +
+    its.length + ' product' + (its.length === 1 ? '' : 'en') + '</b> op de lijst en <b>' + wkN + ' ' + (wkN === 1 ? 'dag' : 'dagen') + '</b> in het weekmenu.</p>' +
+    '<p class="hint">Wat al in deze lijst staat blijft staan; recepten met dezelfde naam worden niet dubbel toegevoegd.</p>' +
+    '<div class="row"><button class="btn tom" id="imOk">Toevoegen</button><button class="btn ghost" id="imNo">Overslaan</button></div>';
+  $('ov').classList.remove('hide');
+  $('imNo').onclick = () => { pendingImport = null; closeOv(); };
+  $('imOk').onclick = () => {
+    let nR = 0;
+    rs.forEach(r => {
+      if (S.recipes.some(x => key(x.n) === key(r.n))) return;
+      S.recipes.push({ id: String(r.id || uid()), n: String(r.n), p: String(r.p || ''), how: String(r.how || ''),
+        ing: (Array.isArray(r.ing) ? r.ing : []).filter(g => g && g.n).map(g => ({ n: String(g.n), q: String(g.q || '') })) });
+      nR++;
+    });
+    its.forEach(i => addItem(String(i.n), String(i.q || ''), Array.isArray(i.src) && i.src[0] ? String(i.src[0]) : ''));
+    if (wk) wk.forEach((x, i) => { if (x && (x.r || x.t) && !(S.week[i].r || S.week[i].t)) S.week[i] = { r: String(x.r || ''), t: String(x.t || '') }; });
+    pendingImport = null; renderList(); renderCards();
+    save('lijst'); save('recepten'); save('week'); closeOv();
+    toast(nR + ' recept' + (nR === 1 ? '' : 'en') + ' en je lijst overgenomen', null);
+  };
+}
+
+/* ---------- gezin-scherm ---------- */
+function welcome() {
+  $('sheet').innerHTML = '<h2>Welkom!</h2><p>Je lijst, recepten en weekmenu worden gesynchroniseerd tussen al je toestellen, en met wie je de code geeft. Je hebt geen account nodig.</p>' +
+    '<div class="row"><button class="btn tom" id="wNew">Nieuwe lijst starten</button></div>' +
+    '<label class="fld">Of heb je al een gezinscode?<input id="wCode" placeholder="bv. abcd-efgh-…" autocomplete="off" autocapitalize="off" spellcheck="false"></label>' +
+    '<div class="row"><button class="btn" id="wJoin">Koppelen</button></div><p class="hint" id="wErr"></p>';
+  $('ov').classList.remove('hide');
+  $('wNew').onclick = () => { setCode(newCode()); closeOv(); gezin(true); };
+  $('wJoin').onclick = () => {
+    const c = cleanCode($('wCode').value);
+    if (!validCode(c)) { $('wErr').textContent = 'Die code klopt niet. Een gezinscode heeft 24 tekens.'; return; }
+    setCode(c); closeOv();
+  };
+  $('wCode').onkeydown = e => { if (e.key === 'Enter') $('wJoin').click(); };
+}
+function gezin(isNew) {
+  if (!code) { welcome(); return; }
+  $('sheet').innerHTML = '<h2>' + (isNew ? 'Je lijst is klaar' : 'Gezin en sync') + '</h2>' +
+    '<p class="hint" id="gzState">' + esc($('syncTxt').textContent) + '</p>' +
+    '<h4>Je gezinscode</h4><p class="code">' + esc(pretty(code)) + '</p>' +
+    '<p class="hint">Op een ander toestel of voor je partner: stuur de deellink, of typ de code in bij het openen van de app. Wie de code heeft, kan de lijst zien en aanpassen. Deel hem dus alleen met wie je vertrouwt.</p>' +
+    '<div class="row"><button class="btn tom" id="gzLink">Kopieer deellink</button><button class="btn ghost" id="gzCode">Kopieer code</button></div>' +
+    '<div class="row"><button class="btn ghost small" id="gzOther">Andere code invoeren</button><button class="btn ghost small" id="gzX">Sluiten</button></div>';
+  $('ov').classList.remove('hide');
+  $('gzLink').onclick = () => copyText(shareLink(code)).then(ok => toast(ok ? 'Deellink gekopieerd' : 'Kopiëren lukte niet', null));
+  $('gzCode').onclick = () => copyText(pretty(code)).then(ok => toast(ok ? 'Code gekopieerd' : 'Kopiëren lukte niet', null));
+  $('gzOther').onclick = welcome;
+  $('gzX').onclick = closeOv;
+}
+$('syncBtn').addEventListener('click', () => gezin(false));
+
+/* ---------- opstarten ---------- */
+if (pendingJoin && pendingJoin !== code) {
+  if (!code) { setCode(pendingJoin); }
+  else {
+    connect();
+    $('sheet').innerHTML = '<h2>Andere gezinslijst</h2><p>Je opende een deellink voor een andere lijst dan die op dit toestel. Wil je overschakelen?</p>' +
+      '<div class="row"><button class="btn tom" id="jOk">Overschakelen</button><button class="btn ghost" id="jNo">Huidige lijst houden</button></div>';
+    $('ov').classList.remove('hide');
+    $('jOk').onclick = () => { closeOv(); setCode(pendingJoin); };
+    $('jNo').onclick = () => { closeOv(); afterLoad(); };
+  }
+} else {
+  connect();
+  if (!code) welcome();
+}
+
 }
 </script>
 </body>
