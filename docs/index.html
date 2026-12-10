@@ -41,6 +41,8 @@ h1{margin:0;font-size:26px;line-height:1.1;font-weight:800}
 .dn2{flex:1}.dn2 b{font-size:17px}.dn2 small{display:block;color:var(--mute);font-size:13px}
 .me{font-size:12px;font-weight:700;background:var(--lem);color:#222;border-radius:99px;padding:2px 8px;vertical-align:2px}
 .dev .btn{flex:none}
+.dbtn{display:flex;flex-wrap:wrap;gap:6px;justify-content:flex-end;flex:none;max-width:55%}
+.adm{font-size:12px;font-weight:700;background:var(--chip);color:var(--grn);border-radius:99px;padding:2px 8px;vertical-align:2px}
 .ren{flex:1;min-height:44px;border:2px solid var(--line);border-radius:10px;padding:0 12px;background:transparent;font-size:16px}
 .code{font:700 20px/1.4 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.04em;background:var(--chip);border-radius:12px;padding:12px 14px;margin:6px 0 10px;overflow-wrap:anywhere}
 .dot{width:9px;height:9px;border-radius:50%;background:#9db0a3;flex:none}
@@ -583,7 +585,8 @@ function deviceName() {
 let code = ''; try { code = clean(localStorage.getItem('bsch-code')); } catch (e) {}
 if (!validGid(code)) code = '';
 let joinInv = '';          // uitnodiging om mee binnen te komen (uit een deellink)
-let house = null;          // het gezin-document: { members: {uid: {n, t}}, invite }
+let house = null;          // het gezin-document: { members: {uid: {n, t}}, admins: {uid: true} }
+let inviteCode = '', inviteSub = null;  // alleen voor beheerders: de huidige uitnodiging
 let uidMe = '';
 
 // Link-info: #join=gid.uitnodiging (deellink), #code=... (oude deellink), #import=... (gegevens uit de oude app)
@@ -626,10 +629,13 @@ function signIn() {
   return authP;
 }
 const houseRef = () => db.collection('gezinnen').doc(code);
+const inviteRef = () => houseRef().collection('beheer').doc('uitnodiging');
+const isAdmin = id => !!(house && house.admins && house.admins[id || uidMe]);
+const adminCount = () => house && house.admins ? Object.keys(house.admins).filter(k => house.members && house.members[k]).length : 0;
 const isDenied = e => e && (e.code === 'permission-denied' || e.code === 'not-found');
 
 async function connect() {
-  unsubs.forEach(u => { try { u(); } catch (e) {} }); unsubs = []; loaded = {}; syncReady = false; house = null;
+  unsubs.forEach(u => { try { u(); } catch (e) {} }); unsubs = []; loaded = {}; syncReady = false; house = null; inviteCode = ''; inviteSub = null;
   ['lijst', 'recepten', 'week'].forEach(w => { delete refs[w]; pend[w] = null; });
   clearTimeout(slowT);
   if (!code) { setSync('local', 'Nog niet gekoppeld'); afterLoad(); return; }
@@ -649,7 +655,8 @@ async function connect() {
       try { await houseRef().update({ ['members.' + uidMe]: me, joinedWith: joinInv }); }
       catch (e) { lostAccess('Deze deellink werkt niet meer. Vraag een nieuwe deellink aan iemand van je gezin.'); return; }
     } else if (!snap.exists) {
-      await houseRef().set({ members: { [uidMe]: me }, invite: newInvite(), created: Date.now() });
+      await houseRef().set({ members: { [uidMe]: me }, admins: { [uidMe]: true }, created: Date.now() });
+      await inviteRef().set({ code: newInvite() });
     }
     joinInv = '';
   } catch (e) {
@@ -661,6 +668,7 @@ async function connect() {
   unsubs.push(houseRef().onSnapshot(s => {
     house = s.exists ? s.data() : null;
     if (house && house.members && !house.members[uidMe] && !s.metadata.hasPendingWrites && !s.metadata.fromCache) { lostAccess('Dit toestel is uit de lijst verwijderd.'); return; }
+    if (house && !s.metadata.fromCache) adminDuties();
     if (document.getElementById('devs')) renderDevices();
   }, e => { if (isDenied(e)) lostAccess('Dit toestel is uit de lijst verwijderd.'); }));
   const base = houseRef().collection('data');
@@ -694,6 +702,21 @@ async function connect() {
   unsubs.push(refs.lijst.onSnapshot(opt, onSnap('lijst', 'items'), err));
   unsubs.push(refs.recepten.onSnapshot(opt, onSnap('recepten', 'list'), err));
   unsubs.push(refs.week.onSnapshot(opt, onSnap('week', 'days'), err));
+}
+// Beheer: een oud gezin zonder beheerder krijgt het eerste toestel als beheerder;
+// een beheerder volgt de uitnodiging (en maakt er een als die ontbreekt).
+function adminDuties() {
+  if (!house || !house.members || !house.members[uidMe]) return;
+  if (!house.admins) { houseRef().update({ ['admins.' + uidMe]: true }).catch(() => {}); return; }
+  if (!isAdmin()) { if (inviteSub) { inviteSub(); inviteSub = null; inviteCode = ''; } return; }
+  if (house.invite !== undefined) houseRef().update({ invite: firebase.firestore.FieldValue.delete() }).catch(() => {});
+  if (!inviteSub) {
+    inviteSub = inviteRef().onSnapshot(s => {
+      if (s.exists && s.data().code) { inviteCode = s.data().code; renderDevices(); }
+      else if (!s.metadata.fromCache) inviteRef().set({ code: newInvite() }).catch(() => {});
+    }, () => {});
+    unsubs.push(() => { if (inviteSub) { inviteSub(); inviteSub = null; } });
+  }
 }
 function setCode(c, inv) {
   code = c; joinInv = inv || '';
@@ -762,7 +785,7 @@ function welcome(msg) {
   };
   $('wCode').onkeydown = e => { if (e.key === 'Enter') $('wJoin').click(); };
 }
-const inviteOf = () => house && typeof house.invite === 'string' ? house.invite : '';
+const inviteOf = () => isAdmin() ? inviteCode : '';
 const shareLink = () => SITE + '#join=' + code + '.' + inviteOf();
 const joinCode = () => pretty(code + inviteOf());
 function fmtDate(t) { const d = new Date(t || 0); return d.getDate() + ' ' + MON[d.getMonth()] + ' ' + d.getFullYear(); }
@@ -771,14 +794,22 @@ function renderDevices() {
   const m = house && house.members ? house.members : {};
   const ids = Object.keys(m).sort((a, b) => (a === uidMe ? -1 : b === uidMe ? 1 : (m[a].t || 0) - (m[b].t || 0)));
   if (!ids.length) { box.innerHTML = '<p class="hint">Even laden…</p>'; return; }
+  const me = isAdmin();
   box.innerHTML = ids.map(id => '<div class="dev" data-id="' + esc(id) + '"><div class="dn2"><b>' + esc(m[id].n || 'Toestel') + '</b>' +
-    (id === uidMe ? ' <span class="me">dit toestel</span>' : '') + '<small>gekoppeld op ' + esc(fmtDate(m[id].t)) + '</small></div>' +
-    (id === uidMe ? '<button class="btn ghost small" data-a="ren">Naam</button>' : '<button class="btn ghost small" data-a="rm">Verwijderen</button>') + '</div>').join('');
+    (id === uidMe ? ' <span class="me">dit toestel</span>' : '') + (isAdmin(id) ? ' <span class="adm">beheerder</span>' : '') +
+    '<small>gekoppeld op ' + esc(fmtDate(m[id].t)) + '</small></div><div class="dbtn">' +
+    (id === uidMe ? '<button class="btn ghost small" data-a="ren">Naam</button>' :
+      me ? '<button class="btn ghost small" data-a="adm">' + (isAdmin(id) ? 'Geen beheerder' : 'Maak beheerder') + '</button><button class="btn ghost small" data-a="rm">Verwijderen</button>' : '') +
+    '</div></div>').join('');
   const sl = document.getElementById('gzLinkTxt'); if (sl) sl.textContent = inviteOf() ? joinCode() : '…';
+  const inv = document.getElementById('gzInvite'), gst = document.getElementById('gzGuest');
+  if (inv) inv.classList.toggle('hide', !me); if (gst) gst.classList.toggle('hide', me);
 }
 async function removeDevice(id) {
   try {
-    await houseRef().update({ ['members.' + id]: firebase.firestore.FieldValue.delete(), invite: newInvite() });
+    const del = firebase.firestore.FieldValue.delete();
+    await houseRef().update({ ['members.' + id]: del, ['admins.' + id]: del });
+    await inviteRef().set({ code: newInvite() });
     toast('Toestel verwijderd. Je deellink is vernieuwd; oude links werken niet meer.', null);
   } catch (e) { toast('Verwijderen lukte niet. Ben je online?', null); }
 }
@@ -787,10 +818,11 @@ function gezin(isNew) {
   $('sheet').innerHTML = '<h2>' + (isNew ? 'Je lijst is klaar' : 'Gezin en toestellen') + '</h2>' +
     '<p class="hint" id="gzState">' + esc($('syncTxt').textContent) + '</p>' +
     '<h4>Toestellen met toegang</h4><div id="devs"></div>' +
-    '<h4>Een toestel of persoon toevoegen</h4>' +
-    '<p class="hint">Stuur de deellink, of typ de koppelcode in op het andere toestel. Deel hem alleen met wie je vertrouwt; je kunt toestellen hierboven altijd weer verwijderen.</p>' +
+    '<div id="gzInvite" class="hide"><h4>Een toestel of persoon toevoegen</h4>' +
+    '<p class="hint">Stuur de deellink, of typ de koppelcode in op het andere toestel. Nieuwe toestellen zijn gewone leden: ze kunnen de lijst gebruiken, maar niemand verwijderen of uitnodigen. Maak je eigen toestellen gerust beheerder.</p>' +
     '<p class="code" id="gzLinkTxt">…</p>' +
-    '<div class="row"><button class="btn tom" id="gzLink">Kopieer deellink</button><button class="btn ghost" id="gzCode">Kopieer koppelcode</button></div>' +
+    '<div class="row"><button class="btn tom" id="gzLink">Kopieer deellink</button><button class="btn ghost" id="gzCode">Kopieer koppelcode</button></div></div>' +
+    '<p class="hint hide" id="gzGuest">Alleen een beheerder kan toestellen toevoegen of verwijderen.</p>' +
     '<div class="row"><button class="btn ghost small" id="gzOff">Dit toestel ontkoppelen</button><button class="btn ghost small" id="gzX">Sluiten</button></div>';
   $('ov').classList.remove('hide');
   renderDevices();
@@ -800,7 +832,8 @@ function gezin(isNew) {
   $('gzX').onclick = closeOv;
   $('gzOff').onclick = function () {
     if (!this.dataset.sure) { this.dataset.sure = 1; this.textContent = 'Zeker? Dan verdwijnt de lijst hier'; this.style.background = 'var(--tom)'; this.style.color = '#fff'; return; }
-    const id = uidMe;
+    const id = uidMe, others = house && house.members ? Object.keys(house.members).filter(k => k !== id).length : 0;
+    if (isAdmin() && adminCount() < 2 && others > 0) { toast('Je bent de enige beheerder. Maak eerst een ander toestel beheerder.', null); return; }
     (house && db ? houseRef().update({ ['members.' + id]: firebase.firestore.FieldValue.delete() }) : Promise.resolve()).catch(() => {})
       .then(() => lostAccess(''));
   };
@@ -810,6 +843,9 @@ function gezin(isNew) {
     if (b.dataset.a === 'rm') {
       if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Zeker?'; b.style.background = 'var(--tom)'; b.style.color = '#fff'; return; }
       b.disabled = true; removeDevice(id);
+    } else if (b.dataset.a === 'adm') {
+      const del = firebase.firestore.FieldValue.delete();
+      houseRef().update({ ['admins.' + id]: isAdmin(id) ? del : true }).catch(() => toast('Lukte niet. Ben je online?', null));
     } else if (b.dataset.a === 'ren') {
       const row = b.closest('.dev'), cur = house.members[id].n || '';
       row.innerHTML = '<input class="ren" id="renI" value="' + esc(cur) + '" maxlength="30" aria-label="Naam van dit toestel"><button class="btn small" id="renOk">Opslaan</button>';

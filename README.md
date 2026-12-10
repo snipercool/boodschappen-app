@@ -20,24 +20,40 @@ service cloud.firestore {
   match /databases/{database}/documents {
     match /gezinnen/{gid} {
       function signedIn() { return request.auth != null; }
-      function member() {
-        return signedIn()
-          && exists(/databases/$(database)/documents/gezinnen/$(gid))
-          && request.auth.uid in get(/databases/$(database)/documents/gezinnen/$(gid)).data.members;
-      }
+      function hpath() { return /databases/$(database)/documents/gezinnen/$(gid); }
+      function member() { return signedIn() && exists(hpath()) && request.auth.uid in get(hpath()).data.members; }
+      function admin() { return member() && request.auth.uid in get(hpath()).data.get('admins', {}); }
+      function inviteCode() { return get(/databases/$(database)/documents/gezinnen/$(gid)/beheer/uitnodiging).data.code; }
+
       allow get: if signedIn() && (resource == null || request.auth.uid in resource.data.members);
       allow create: if signedIn() && gid.size() >= 24 && gid.size() <= 64
         && request.resource.data.members.keys().hasOnly([request.auth.uid])
-        && request.resource.data.invite is string && request.resource.data.invite.size() >= 8;
+        && request.resource.data.admins.keys().hasOnly([request.auth.uid]);
       allow update: if signedIn() && (
-        request.auth.uid in resource.data.members
-        || (request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members', 'joinedWith'])
-            && request.resource.data.joinedWith == resource.data.invite
-            && request.resource.data.members.diff(resource.data.members).affectedKeys().hasOnly([request.auth.uid])));
+        // beheerder: mag alles, zolang er een beheerder overblijft
+        (request.auth.uid in resource.data.members && request.auth.uid in resource.data.get('admins', {})
+          && request.resource.data.get('admins', {}).size() > 0)
+        // gezin van voor de beheerders: het eerste lid wordt beheerder
+        || (request.auth.uid in resource.data.members && !('admins' in resource.data)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['admins'])
+          && request.resource.data.admins.keys().hasOnly([request.auth.uid]))
+        // gewoon lid: alleen de eigen naam wijzigen of zichzelf ontkoppelen
+        || (request.auth.uid in resource.data.members
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members'])
+          && request.resource.data.members.diff(resource.data.members).affectedKeys().hasOnly([request.auth.uid]))
+        // nieuw toestel: binnenkomen met de geldige uitnodiging
+        || (!(request.auth.uid in resource.data.members)
+          && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['members', 'joinedWith'])
+          && request.resource.data.joinedWith == inviteCode()
+          && request.resource.data.members.diff(resource.data.members).affectedKeys().hasOnly([request.auth.uid])));
       allow list, delete: if false;
 
       match /data/{doc} {
         allow get, create, update: if member() && doc in ['lijst', 'recepten', 'week'];
+        allow list, delete: if false;
+      }
+      match /beheer/{doc} {
+        allow get, create, update: if admin() && doc == 'uitnodiging';
         allow list, delete: if false;
       }
     }
@@ -48,5 +64,7 @@ service cloud.firestore {
 ## Toestellen
 
 Elk toestel heeft een eigen anonieme identiteit en staat in de ledenlijst van het gezin.
-In de app (sync-knop rechtsboven) zie je alle toestellen en kun je er een verwijderen.
-Daarbij wordt de uitnodiging in de deellink vernieuwd, zodat oude links niet meer werken.
+Wie de lijst aanmaakt is **beheerder**. Alleen beheerders zien de deellink, kunnen toestellen
+verwijderen en andere toestellen beheerder maken. Bij het verwijderen wordt de uitnodiging
+(`gezinnen/{gid}/beheer/uitnodiging`, alleen leesbaar voor beheerders) vernieuwd.
+Gewone leden kunnen de lijst gebruiken, hun eigen naam wijzigen en zichzelf ontkoppelen.

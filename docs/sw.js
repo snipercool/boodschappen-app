@@ -1,5 +1,5 @@
 // Zorgt dat de app ook zonder internet opent (bv. in de winkel).
-const CACHE = 'boodschappen-v2';
+const CACHE = 'boodschappen-v3';
 const SHELL = ['./', './index.html', './manifest.webmanifest', './icon-192.png', './icon-512.png', './firebase-config.js'];
 
 self.addEventListener('install', e => {
