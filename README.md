@@ -15,3 +15,9 @@ Daarna staat hij onder **Releases → Boodschappen-app → Boodschappen.apk**.
 3. Open de app. Meld je de eerste keer aan bij claude.ai met hetzelfde account als op je pc.
 
 De app gebruikt Chrome. Zorg dus dat Chrome op je gsm staat.
+
+## Broncode van de app
+
+`web/index.html` is een kopie van de Boodschappen-app zelf (lijst, weekmenu, recepten), als back-up.
+De app draait op claude.ai; wijzigingen daar zie je meteen op al je apparaten, ook in de Android-app.
+Aanpassingen in `web/` starten geen nieuwe APK-build.
