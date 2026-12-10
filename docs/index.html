@@ -663,12 +663,13 @@ function tryImport() {
 function welcome() {
   $('sheet').innerHTML = '<h2>Welkom!</h2><p>Je lijst, recepten en weekmenu worden gesynchroniseerd tussen al je toestellen, en met wie je de code geeft. Je hebt geen account nodig.</p>' +
     '<div class="row"><button class="btn tom" id="wNew">Nieuwe lijst starten</button></div>' +
-    '<label class="fld">Of heb je al een gezinscode?<input id="wCode" placeholder="bv. abcd-efgh-…" autocomplete="off" autocapitalize="off" spellcheck="false"></label>' +
+    '<label class="fld">Of heb je al een gezinscode? <span class="hint">Je mag ook de deellink plakken.</span><input id="wCode" placeholder="code of deellink" autocomplete="off" autocapitalize="off" spellcheck="false"></label>' +
     '<div class="row"><button class="btn" id="wJoin">Koppelen</button></div><p class="hint" id="wErr"></p>';
   $('ov').classList.remove('hide');
   $('wNew').onclick = () => { setCode(newCode()); closeOv(); gezin(true); };
   $('wJoin').onclick = () => {
-    const c = cleanCode($('wCode').value);
+    const raw = $('wCode').value, m = raw.match(/code=([a-z0-9-]+)/i);
+    const c = cleanCode(m ? m[1] : raw);
     if (!validCode(c)) { $('wErr').textContent = 'Die code klopt niet. Een gezinscode heeft 24 tekens.'; return; }
     setCode(c); closeOv();
   };
