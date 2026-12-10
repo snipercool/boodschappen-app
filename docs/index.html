@@ -590,7 +590,21 @@ $('inst').addEventListener('click', () => {
   installEv.userChoice.then(() => { installEv = null; $('inst').classList.add('hide'); }, () => {});
 });
 if ('serviceWorker' in navigator && location.protocol === 'https:') {
-  window.addEventListener('load', () => { navigator.serviceWorker.register('sw.js').catch(() => {}); });
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then(reg => {
+      // Bij terugkeren naar de app (bv. uit de achtergrond op je gsm): naar een update kijken
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+    }).catch(() => {});
+  });
+  // Nieuwe versie geïnstalleerd: één keer herladen, maar niet terwijl er een venster open is
+  let hadSW = !!navigator.serviceWorker.controller, reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!hadSW) { hadSW = true; return; }
+    if (reloaded) return;
+    const go = () => { if (reloaded) return; reloaded = true; location.reload(); };
+    if ($('ov').classList.contains('hide') && document.activeElement.tagName !== 'INPUT' && document.activeElement.tagName !== 'TEXTAREA') go();
+    else document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') go(); }, { once: true });
+  });
 }
 
 /* ---------- kopiëren (werkt ook in de Android-app) ---------- */
