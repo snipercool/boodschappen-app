@@ -740,10 +740,10 @@ async function connect() {
     setTimeout(() => { if (myCode === code) connect(); }, 15000); afterLoad(); return;
   }
   // 2. Het gezin volgen (ledenlijst, uitnodiging) en de drie lijsten.
-  unsubs.push(houseRef().onSnapshot(s => {
+  unsubs.push(houseRef().onSnapshot({ includeMetadataChanges: true }, s => {
     house = s.exists ? s.data() : null;
     if (house && house.members && !house.members[uidMe] && !s.metadata.hasPendingWrites && !s.metadata.fromCache) { lostAccess('Dit toestel is uit de lijst verwijderd.'); return; }
-    if (house && !s.metadata.fromCache) adminDuties();
+    if (house) adminDuties(!s.metadata.fromCache);
     if (document.getElementById('devs')) renderDevices();
   }, e => { if (isDenied(e)) lostAccess('Dit toestel is uit de lijst verwijderd.'); }));
   const base = houseRef().collection('data');
@@ -780,16 +780,16 @@ async function connect() {
 }
 // Beheer: een oud gezin zonder beheerder krijgt het eerste toestel als beheerder;
 // een beheerder volgt de uitnodiging (en maakt er een als die ontbreekt).
-function adminDuties() {
+function adminDuties(fromServer) {
   if (!house || !house.members || !house.members[uidMe]) return;
-  if (!house.admins) { houseRef().update({ ['admins.' + uidMe]: true }).catch(() => {}); return; }
+  if (!house.admins) { if (fromServer) houseRef().update({ ['admins.' + uidMe]: true }).catch(() => {}); return; }
   if (!isAdmin()) { if (inviteSub) { inviteSub(); inviteSub = null; inviteCode = ''; } return; }
-  if (house.invite !== undefined) houseRef().update({ invite: firebase.firestore.FieldValue.delete() }).catch(() => {});
+  if (house.invite !== undefined && fromServer) houseRef().update({ invite: firebase.firestore.FieldValue.delete() }).catch(() => {});
   if (!inviteSub) {
-    inviteSub = inviteRef().onSnapshot(s => {
+    inviteSub = inviteRef().onSnapshot({ includeMetadataChanges: true }, s => {
       if (s.exists && s.data().code) { inviteCode = s.data().code; renderDevices(); }
       else if (!s.metadata.fromCache) inviteRef().set({ code: newInvite() }).catch(() => {});
-    }, () => {});
+    }, () => { inviteSub = null; setTimeout(() => adminDuties(true), 5000); });
     unsubs.push(() => { if (inviteSub) { inviteSub(); inviteSub = null; } });
   }
 }
@@ -901,7 +901,13 @@ function gezin(isNew) {
     '<div class="row"><button class="btn ghost small" id="gzOff">Dit toestel ontkoppelen</button><button class="btn ghost small" id="gzX">Sluiten</button></div>';
   $('ov').classList.remove('hide');
   renderDevices();
-  const need = () => { if (!inviteOf()) { toast('Even wachten tot de lijst verbonden is', null); return false; } return true; };
+  const need = () => {
+    if (inviteOf()) return true;
+    if (!isAdmin()) { toast('Alleen een beheerder kan iemand uitnodigen', null); return false; }
+    if (inviteSub) { try { inviteSub(); } catch (e) {} inviteSub = null; }
+    adminDuties(true);
+    toast('Uitnodiging ophalen… probeer het zo nog eens', null); return false;
+  };
   $('gzLink').onclick = () => { if (need()) copyText(shareLink()).then(ok => toast(ok ? 'Deellink gekopieerd' : 'Kopiëren lukte niet', null)); };
   $('gzCode').onclick = () => { if (need()) copyText(joinCode()).then(ok => toast(ok ? 'Koppelcode gekopieerd' : 'Kopiëren lukte niet', null)); };
   $('gzX').onclick = closeOv;
