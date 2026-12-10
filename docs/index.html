@@ -36,6 +36,12 @@ header{position:sticky;top:0;z-index:5;background:var(--board);color:#fff;paddin
 h1{margin:0;font-size:26px;line-height:1.1;font-weight:800}
 .sync{font-size:13px;display:flex;align-items:center;gap:7px;text-align:right;border:1px solid rgba(255,255,255,.3);background:transparent;color:#fff;border-radius:99px;min-height:38px;padding:0 12px;flex:none}
 .cog{width:18px;height:18px}
+.dev{display:flex;align-items:center;gap:10px;border-top:1px solid var(--line);padding:10px 0;min-height:60px}
+.dev:first-child{border-top:0}
+.dn2{flex:1}.dn2 b{font-size:17px}.dn2 small{display:block;color:var(--mute);font-size:13px}
+.me{font-size:12px;font-weight:700;background:var(--lem);color:#222;border-radius:99px;padding:2px 8px;vertical-align:2px}
+.dev .btn{flex:none}
+.ren{flex:1;min-height:44px;border:2px solid var(--line);border-radius:10px;padding:0 12px;background:transparent;font-size:16px}
 .code{font:700 20px/1.4 ui-monospace,Menlo,Consolas,monospace;letter-spacing:.04em;background:var(--chip);border-radius:12px;padding:12px 14px;margin:6px 0 10px;overflow-wrap:anywhere}
 .dot{width:9px;height:9px;border-radius:50%;background:#9db0a3;flex:none}
 .dot.ok{background:#7ee08f}.dot.local{background:var(--lem)}
@@ -191,6 +197,7 @@ ul{list-style:none;margin:0;padding:0}
 <div id="toast" class="toast hide"><span id="toastT"></span><button id="undo">Ongedaan maken</button></div>
 
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/10.14.1/firebase-firestore-compat.js"></script>
 <script src="firebase-config.js"></script>
 <script>
@@ -537,63 +544,128 @@ function copyText(t) {
   return Promise.resolve(fallback());
 }
 
-/* ---------- gezinscode ---------- */
+/* ---------- gezin en toestellen ---------- */
+// Een gezin heeft een geheime id (gid) en een uitnodiging (invite). De deellink bevat allebei.
+// Elk toestel heeft een eigen anonieme Firebase-identiteit (uid) en staat in de ledenlijst van het gezin.
+// Een toestel verwijderen haalt het uit die lijst en vernieuwt de uitnodiging, zodat oude links niet meer werken.
 const ALPHA = 'abcdefghjkmnpqrstuvwxyz23456789';
 const SITE = location.origin + location.pathname;
-function newCode() {
-  const a = new Uint8Array(24); (window.crypto || window.msCrypto).getRandomValues(a);
-  let s = ''; for (let i = 0; i < 24; i++) s += ALPHA[a[i] % ALPHA.length]; return s;
+function rnd(n) {
+  const a = new Uint8Array(n); (window.crypto || window.msCrypto).getRandomValues(a);
+  let s = ''; for (let i = 0; i < n; i++) s += ALPHA[a[i] % ALPHA.length]; return s;
 }
-const cleanCode = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
-const validCode = c => c.length >= 24 && c.length <= 64;
+const newGid = () => rnd(24), newInvite = () => rnd(10);
+const clean = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const validGid = c => c.length >= 24 && c.length <= 64;
 const pretty = c => c.match(/.{1,4}/g).join('-');
-const shareLink = c => SITE + '#code=' + c;
-let code = ''; try { code = cleanCode(localStorage.getItem('bsch-code')); } catch (e) {}
-if (!validCode(code)) code = '';
+// Koppelcode = gid + uitnodiging (34 tekens); deellink = site#join=gid.uitnodiging
+function parseJoin(raw) {
+  raw = String(raw || '').trim();
+  let m = raw.match(/join=([a-z0-9]+)\.([a-z0-9]+)/i);
+  if (m && validGid(clean(m[1]))) return { gid: clean(m[1]), inv: clean(m[2]) };
+  m = raw.match(/code=([a-z0-9-]+)/i);
+  if (m && validGid(clean(m[1]))) return { gid: clean(m[1]), inv: '' };
+  const c = clean(raw);
+  if (c.length === 34) return { gid: c.slice(0, 24), inv: c.slice(24) };
+  if (validGid(c)) return { gid: c, inv: '' };
+  return null;
+}
+function deviceName() {
+  const u = navigator.userAgent;
+  if (/BoodschappenApp/.test(u)) return 'Android-app';
+  if (/iPad/.test(u)) return 'iPad';
+  if (/iPhone/.test(u)) return 'iPhone';
+  if (/Android/.test(u)) return /Mobile/.test(u) ? 'Android-gsm' : 'Android-tablet';
+  if (/Windows/.test(u)) return 'Windows-pc';
+  if (/Mac/.test(u)) return 'Mac';
+  return 'Toestel';
+}
+let code = ''; try { code = clean(localStorage.getItem('bsch-code')); } catch (e) {}
+if (!validGid(code)) code = '';
+let joinInv = '';          // uitnodiging om mee binnen te komen (uit een deellink)
+let house = null;          // het gezin-document: { members: {uid: {n, t}}, invite }
+let uidMe = '';
 
-// Link-info: #code=... (deellink) en #import=... (gegevens uit de oude app)
-let pendingJoin = '', pendingImport = null;
+// Link-info: #join=gid.uitnodiging (deellink), #code=... (oude deellink), #import=... (gegevens uit de oude app)
+let pendingJoin = null, pendingImport = null;
 (function readHash() {
   const h = location.hash.slice(1); if (!h) return;
-  h.split('&').forEach(part => {
-    const i = part.indexOf('='); if (i < 0) return;
-    const k = part.slice(0, i), v = part.slice(i + 1);
-    if (k === 'code' && validCode(cleanCode(v))) pendingJoin = cleanCode(v);
-    if (k === 'import') {
-      try {
-        const b = v.replace(/-/g, '+').replace(/_/g, '/');
-        const json = decodeURIComponent(escape(atob(b + '==='.slice((b.length + 3) % 4))));
-        const d = JSON.parse(json); if (d && typeof d === 'object') pendingImport = d;
-      } catch (e) {}
-    }
-  });
+  pendingJoin = parseJoin(h);
+  const im = h.match(/(?:^|&)import=([^&]+)/);
+  if (im) {
+    try {
+      const b = im[1].replace(/-/g, '+').replace(/_/g, '/');
+      const json = decodeURIComponent(escape(atob(b + '==='.slice((b.length + 3) % 4))));
+      const d = JSON.parse(json); if (d && typeof d === 'object') pendingImport = d;
+    } catch (e) {}
+  }
   try { history.replaceState(null, '', SITE); } catch (e) { location.hash = ''; }
 })();
 
 /* ---------- sync met Firebase ---------- */
-let unsubs = [], loaded = {}, slowT = null;
+let unsubs = [], loaded = {}, slowT = null, authP = null;
 const hasLocal = w => w === 'lijst' ? S.items.length : w === 'recepten' ? S.recipes.length : S.week.some(d => d.r || d.t);
 function initFirebase() {
   if (db) return db;
   try {
-    if (!window.firebase || !window.FIREBASE_CONFIG) return null;
+    if (!window.firebase || !window.FIREBASE_CONFIG || !firebase.auth) return null;
     firebase.initializeApp(window.FIREBASE_CONFIG);
     const fs = firebase.firestore();
     try { fs.enablePersistence({ synchronizeTabs: true }).catch(() => {}); } catch (e) {}
     db = fs; return db;
   } catch (e) { return null; }
 }
-function connect() {
-  unsubs.forEach(u => { try { u(); } catch (e) {} }); unsubs = []; loaded = {}; syncReady = false;
+function signIn() {
+  if (authP) return authP;
+  authP = new Promise((res, rej) => {
+    const off = firebase.auth().onAuthStateChanged(u => {
+      if (u) { off(); res(u.uid); }
+      else firebase.auth().signInAnonymously().catch(e => { off(); authP = null; rej(e); });
+    });
+  });
+  return authP;
+}
+const houseRef = () => db.collection('gezinnen').doc(code);
+const isDenied = e => e && (e.code === 'permission-denied' || e.code === 'not-found');
+
+async function connect() {
+  unsubs.forEach(u => { try { u(); } catch (e) {} }); unsubs = []; loaded = {}; syncReady = false; house = null;
   ['lijst', 'recepten', 'week'].forEach(w => { delete refs[w]; pend[w] = null; });
   clearTimeout(slowT);
   if (!code) { setSync('local', 'Nog niet gekoppeld'); afterLoad(); return; }
   if (!initFirebase()) { setSync('local', 'Sync niet beschikbaar, alles blijft op dit toestel'); afterLoad(); return; }
   setSync('', 'Verbinden…');
-  const base = db.collection('gezinnen').doc(code).collection('data');
+  slowT = setTimeout(() => { setSync('local', 'Geen verbinding, wijzigingen worden later gesynchroniseerd'); afterLoad(); }, 12000);
+  const myCode = code;
+  try {
+    uidMe = await signIn();
+    // 1. Ben ik lid van dit gezin? Zo niet: binnenkomen met de uitnodiging, of een nieuw gezin aanmaken.
+    let snap = null, denied = false;
+    try { snap = await houseRef().get(); } catch (e) { if (isDenied(e)) denied = true; else throw e; }
+    if (myCode !== code) return;
+    const me = { n: deviceName(), t: Date.now() };
+    if (denied) {
+      if (!joinInv) { lostAccess('Je hebt geen toegang meer tot deze lijst. Vraag een nieuwe deellink aan iemand van je gezin.'); return; }
+      try { await houseRef().update({ ['members.' + uidMe]: me, joinedWith: joinInv }); }
+      catch (e) { lostAccess('Deze deellink werkt niet meer. Vraag een nieuwe deellink aan iemand van je gezin.'); return; }
+    } else if (!snap.exists) {
+      await houseRef().set({ members: { [uidMe]: me }, invite: newInvite(), created: Date.now() });
+    }
+    joinInv = '';
+  } catch (e) {
+    if (myCode !== code) return;
+    clearTimeout(slowT); setSync('local', 'Geen verbinding, wijzigingen worden later gesynchroniseerd');
+    setTimeout(() => { if (myCode === code) connect(); }, 15000); afterLoad(); return;
+  }
+  // 2. Het gezin volgen (ledenlijst, uitnodiging) en de drie lijsten.
+  unsubs.push(houseRef().onSnapshot(s => {
+    house = s.exists ? s.data() : null;
+    if (house && house.members && !house.members[uidMe] && !s.metadata.hasPendingWrites && !s.metadata.fromCache) { lostAccess('Dit toestel is uit de lijst verwijderd.'); return; }
+    if (document.getElementById('devs')) renderDevices();
+  }, e => { if (isDenied(e)) lostAccess('Dit toestel is uit de lijst verwijderd.'); }));
+  const base = houseRef().collection('data');
   ['lijst', 'recepten', 'week'].forEach(w => { refs[w] = base.doc(w); });
   const first = { lijst: true, recepten: true, week: true };
-  slowT = setTimeout(() => { setSync('local', 'Geen verbinding, wijzigingen worden later gesynchroniseerd'); afterLoad(); }, 10000);
   const onSnap = (which, field) => snap => {
     if (!snap.metadata.fromCache) {
       loaded[which] = true;
@@ -601,7 +673,6 @@ function connect() {
     }
     if (busy[which] || pend[which]) return;
     if (!snap.exists) {
-      // Nieuwe gezinslijst: wat al op dit toestel staat meteen online zetten
       if (first[which] && !snap.metadata.fromCache && hasLocal(which)) save(which);
       if (!snap.metadata.fromCache) first[which] = false;
       if (loaded.lijst && loaded.recepten && loaded.week) afterLoad();
@@ -615,14 +686,30 @@ function connect() {
     cache();
     if (loaded.lijst && loaded.recepten && loaded.week) afterLoad();
   };
-  const err = () => { clearTimeout(slowT); setSync('local', 'Sync gestopt. Herlaad de app of controleer je code.'); afterLoad(); };
-  unsubs.push(refs.lijst.onSnapshot({ includeMetadataChanges: true }, onSnap('lijst', 'items'), err));
-  unsubs.push(refs.recepten.onSnapshot({ includeMetadataChanges: true }, onSnap('recepten', 'list'), err));
-  unsubs.push(refs.week.onSnapshot({ includeMetadataChanges: true }, onSnap('week', 'days'), err));
+  const err = e => {
+    if (isDenied(e)) { lostAccess('Dit toestel is uit de lijst verwijderd.'); return; }
+    clearTimeout(slowT); setSync('local', 'Sync gestopt. Herlaad de app.'); afterLoad();
+  };
+  const opt = { includeMetadataChanges: true };
+  unsubs.push(refs.lijst.onSnapshot(opt, onSnap('lijst', 'items'), err));
+  unsubs.push(refs.recepten.onSnapshot(opt, onSnap('recepten', 'list'), err));
+  unsubs.push(refs.week.onSnapshot(opt, onSnap('week', 'days'), err));
 }
-function setCode(c) {
-  code = c; try { localStorage.setItem('bsch-code', c); } catch (e) {}
+function setCode(c, inv) {
+  code = c; joinInv = inv || '';
+  try { localStorage.setItem('bsch-code', c); } catch (e) {}
   connect();
+}
+// Geen toegang (meer): alles van dit toestel wissen en opnieuw laten koppelen
+function lostAccess(msg) {
+  unsubs.forEach(u => { try { u(); } catch (e) {} }); unsubs = [];
+  ['lijst', 'recepten', 'week'].forEach(w => { delete refs[w]; pend[w] = null; clearTimeout(timers[w]); });
+  clearTimeout(slowT);
+  code = ''; house = null;
+  try { localStorage.removeItem('bsch-code'); } catch (e) {}
+  S.items = []; S.recipes = []; S.week = blankWeek(); cache(); renderList(); renderCards();
+  setSync('local', 'Nog niet gekoppeld');
+  welcome(msg);
 }
 
 /* ---------- gegevens uit de oude app overnemen ---------- */
@@ -659,50 +746,95 @@ function tryImport() {
   };
 }
 
-/* ---------- gezin-scherm ---------- */
-function welcome() {
-  $('sheet').innerHTML = '<h2>Welkom!</h2><p>Je lijst, recepten en weekmenu worden gesynchroniseerd tussen al je toestellen, en met wie je de code geeft. Je hebt geen account nodig.</p>' +
+/* ---------- schermen: welkom en gezin ---------- */
+function welcome(msg) {
+  $('sheet').innerHTML = '<h2>' + (msg ? 'Geen toegang' : 'Welkom!') + '</h2>' +
+    (msg ? '<p>' + esc(msg) + '</p>' : '<p>Je lijst, recepten en weekmenu worden gesynchroniseerd tussen al je toestellen, en met wie je een deellink stuurt. Je hebt geen account nodig.</p>') +
     '<div class="row"><button class="btn tom" id="wNew">Nieuwe lijst starten</button></div>' +
-    '<label class="fld">Of heb je al een gezinscode? <span class="hint">Je mag ook de deellink plakken.</span><input id="wCode" placeholder="code of deellink" autocomplete="off" autocapitalize="off" spellcheck="false"></label>' +
+    '<label class="fld">Of koppel aan een bestaande lijst <span class="hint">Plak de deellink of typ de koppelcode.</span><input id="wCode" placeholder="deellink of koppelcode" autocomplete="off" autocapitalize="off" spellcheck="false"></label>' +
     '<div class="row"><button class="btn" id="wJoin">Koppelen</button></div><p class="hint" id="wErr"></p>';
   $('ov').classList.remove('hide');
-  $('wNew').onclick = () => { setCode(newCode()); closeOv(); gezin(true); };
+  $('wNew').onclick = () => { setCode(newGid(), ''); closeOv(); setTimeout(() => gezin(true), 400); };
   $('wJoin').onclick = () => {
-    const raw = $('wCode').value, m = raw.match(/code=([a-z0-9-]+)/i);
-    const c = cleanCode(m ? m[1] : raw);
-    if (!validCode(c)) { $('wErr').textContent = 'Die code klopt niet. Een gezinscode heeft 24 tekens.'; return; }
-    setCode(c); closeOv();
+    const j = parseJoin($('wCode').value);
+    if (!j) { $('wErr').textContent = 'Dat is geen geldige deellink of koppelcode.'; return; }
+    setCode(j.gid, j.inv); closeOv();
   };
   $('wCode').onkeydown = e => { if (e.key === 'Enter') $('wJoin').click(); };
 }
+const inviteOf = () => house && typeof house.invite === 'string' ? house.invite : '';
+const shareLink = () => SITE + '#join=' + code + '.' + inviteOf();
+const joinCode = () => pretty(code + inviteOf());
+function fmtDate(t) { const d = new Date(t || 0); return d.getDate() + ' ' + MON[d.getMonth()] + ' ' + d.getFullYear(); }
+function renderDevices() {
+  const box = document.getElementById('devs'); if (!box) return;
+  const m = house && house.members ? house.members : {};
+  const ids = Object.keys(m).sort((a, b) => (a === uidMe ? -1 : b === uidMe ? 1 : (m[a].t || 0) - (m[b].t || 0)));
+  if (!ids.length) { box.innerHTML = '<p class="hint">Even laden…</p>'; return; }
+  box.innerHTML = ids.map(id => '<div class="dev" data-id="' + esc(id) + '"><div class="dn2"><b>' + esc(m[id].n || 'Toestel') + '</b>' +
+    (id === uidMe ? ' <span class="me">dit toestel</span>' : '') + '<small>gekoppeld op ' + esc(fmtDate(m[id].t)) + '</small></div>' +
+    (id === uidMe ? '<button class="btn ghost small" data-a="ren">Naam</button>' : '<button class="btn ghost small" data-a="rm">Verwijderen</button>') + '</div>').join('');
+  const sl = document.getElementById('gzLinkTxt'); if (sl) sl.textContent = inviteOf() ? joinCode() : '…';
+}
+async function removeDevice(id) {
+  try {
+    await houseRef().update({ ['members.' + id]: firebase.firestore.FieldValue.delete(), invite: newInvite() });
+    toast('Toestel verwijderd. Je deellink is vernieuwd; oude links werken niet meer.', null);
+  } catch (e) { toast('Verwijderen lukte niet. Ben je online?', null); }
+}
 function gezin(isNew) {
   if (!code) { welcome(); return; }
-  $('sheet').innerHTML = '<h2>' + (isNew ? 'Je lijst is klaar' : 'Gezin en sync') + '</h2>' +
+  $('sheet').innerHTML = '<h2>' + (isNew ? 'Je lijst is klaar' : 'Gezin en toestellen') + '</h2>' +
     '<p class="hint" id="gzState">' + esc($('syncTxt').textContent) + '</p>' +
-    '<h4>Je gezinscode</h4><p class="code">' + esc(pretty(code)) + '</p>' +
-    '<p class="hint">Op een ander toestel of voor je partner: stuur de deellink, of typ de code in bij het openen van de app. Wie de code heeft, kan de lijst zien en aanpassen. Deel hem dus alleen met wie je vertrouwt.</p>' +
-    '<div class="row"><button class="btn tom" id="gzLink">Kopieer deellink</button><button class="btn ghost" id="gzCode">Kopieer code</button></div>' +
-    '<div class="row"><button class="btn ghost small" id="gzOther">Andere code invoeren</button><button class="btn ghost small" id="gzX">Sluiten</button></div>';
+    '<h4>Toestellen met toegang</h4><div id="devs"></div>' +
+    '<h4>Een toestel of persoon toevoegen</h4>' +
+    '<p class="hint">Stuur de deellink, of typ de koppelcode in op het andere toestel. Deel hem alleen met wie je vertrouwt; je kunt toestellen hierboven altijd weer verwijderen.</p>' +
+    '<p class="code" id="gzLinkTxt">…</p>' +
+    '<div class="row"><button class="btn tom" id="gzLink">Kopieer deellink</button><button class="btn ghost" id="gzCode">Kopieer koppelcode</button></div>' +
+    '<div class="row"><button class="btn ghost small" id="gzOff">Dit toestel ontkoppelen</button><button class="btn ghost small" id="gzX">Sluiten</button></div>';
   $('ov').classList.remove('hide');
-  $('gzLink').onclick = () => copyText(shareLink(code)).then(ok => toast(ok ? 'Deellink gekopieerd' : 'Kopiëren lukte niet', null));
-  $('gzCode').onclick = () => copyText(pretty(code)).then(ok => toast(ok ? 'Code gekopieerd' : 'Kopiëren lukte niet', null));
-  $('gzOther').onclick = welcome;
+  renderDevices();
+  const need = () => { if (!inviteOf()) { toast('Even wachten tot de lijst verbonden is', null); return false; } return true; };
+  $('gzLink').onclick = () => { if (need()) copyText(shareLink()).then(ok => toast(ok ? 'Deellink gekopieerd' : 'Kopiëren lukte niet', null)); };
+  $('gzCode').onclick = () => { if (need()) copyText(joinCode()).then(ok => toast(ok ? 'Koppelcode gekopieerd' : 'Kopiëren lukte niet', null)); };
   $('gzX').onclick = closeOv;
+  $('gzOff').onclick = function () {
+    if (!this.dataset.sure) { this.dataset.sure = 1; this.textContent = 'Zeker? Dan verdwijnt de lijst hier'; this.style.background = 'var(--tom)'; this.style.color = '#fff'; return; }
+    const id = uidMe;
+    (house && db ? houseRef().update({ ['members.' + id]: firebase.firestore.FieldValue.delete() }) : Promise.resolve()).catch(() => {})
+      .then(() => lostAccess(''));
+  };
+  $('devs').onclick = e => {
+    const b = e.target.closest('[data-a]'); if (!b) return;
+    const id = b.closest('.dev').dataset.id;
+    if (b.dataset.a === 'rm') {
+      if (!b.dataset.sure) { b.dataset.sure = 1; b.textContent = 'Zeker?'; b.style.background = 'var(--tom)'; b.style.color = '#fff'; return; }
+      b.disabled = true; removeDevice(id);
+    } else if (b.dataset.a === 'ren') {
+      const row = b.closest('.dev'), cur = house.members[id].n || '';
+      row.innerHTML = '<input class="ren" id="renI" value="' + esc(cur) + '" maxlength="30" aria-label="Naam van dit toestel"><button class="btn small" id="renOk">Opslaan</button>';
+      $('renI').focus();
+      const go = () => { const n = $('renI').value.trim().slice(0, 30); if (n) houseRef().update({ ['members.' + id + '.n']: n }).catch(() => {}); renderDevices(); };
+      $('renOk').onclick = go; $('renI').onkeydown = ev => { if (ev.key === 'Enter') go(); };
+    }
+  };
 }
 $('syncBtn').addEventListener('click', () => gezin(false));
 
 /* ---------- opstarten ---------- */
-if (pendingJoin && pendingJoin !== code) {
-  if (!code) { setCode(pendingJoin); }
+if (pendingJoin && pendingJoin.gid !== code) {
+  if (!code) { setCode(pendingJoin.gid, pendingJoin.inv); }
   else {
     connect();
-    $('sheet').innerHTML = '<h2>Andere gezinslijst</h2><p>Je opende een deellink voor een andere lijst dan die op dit toestel. Wil je overschakelen?</p>' +
+    $('sheet').innerHTML = '<h2>Andere lijst</h2><p>Je opende een deellink voor een andere lijst dan die op dit toestel. Wil je overschakelen?</p>' +
       '<div class="row"><button class="btn tom" id="jOk">Overschakelen</button><button class="btn ghost" id="jNo">Huidige lijst houden</button></div>';
     $('ov').classList.remove('hide');
-    $('jOk').onclick = () => { closeOv(); setCode(pendingJoin); };
+    const pj = pendingJoin;
+    $('jOk').onclick = () => { closeOv(); S.items = []; S.recipes = []; S.week = blankWeek(); setCode(pj.gid, pj.inv); };
     $('jNo').onclick = () => { closeOv(); afterLoad(); };
   }
 } else {
+  if (pendingJoin && pendingJoin.inv) joinInv = pendingJoin.inv;
   connect();
   if (!code) welcome();
 }
